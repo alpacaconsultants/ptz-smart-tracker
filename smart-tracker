@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# Smart Tracker: see the README ("Quick start", then "Smart Tracker").
+#   ./smart-tracker [command ...]   the first run installs everything (install/install.py), then every run starts at once
+#   ./smart-tracker setup           only the install; run it again to finish or repair one
+set -euo pipefail
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$DIR"
+PY="$DIR/.venv/bin/python"
+
+# Smart Tracker is installed with Python 3.11 exactly, the version its packages were tested with (install/install.py).
+# When there is no Python 3.11, the setup fetches its own into .tools/:
+# uv (Astral's Python manager; a release from GitHub, its checksum checked here), then a standalone CPython with it.
+UV_VERSION=0.13.14
+UV_SHA_ARM64=698daab0890891db80485b6f400c1952b322c651f0a2a0213ce933da91e6a368   # uv-aarch64-apple-darwin.tar.gz
+UV_SHA_X86_64=6d070845aa31c6733cc1e6e1900ffbbbfbaad6069a5a52a6ce5f745f179c9c3b  # uv-x86_64-apple-darwin.tar.gz
+TOOLS="$DIR/.tools"
+FETCH=3.11  # the tested Python, the one fetched when it is missing
+
+uv_() {  # uv, kept to .tools/: its Pythons, its cache, no user config
+  UV_PYTHON_INSTALL_DIR="$TOOLS/python" UV_CACHE_DIR="$TOOLS/uv-cache" UV_NO_CONFIG=1 "$TOOLS/uv/uv" "$@"
+}
+
+# a Python 3.11: SMART_TRACKER_PYTHON, else python3.11, else python3 if it is 3.11, else one fetched earlier into .tools/
+find_python() {
+  local c p
+  for c in "${SMART_TRACKER_PYTHON:-}" python3.11 python3 fetched; do
+    [ -n "$c" ] || continue
+    if [ "$c" = fetched ]; then
+      [ -x "$TOOLS/uv/uv" ] || continue
+      p="$(uv_ python find --managed-python "$FETCH" 2>/dev/null)" || continue
+    else
+      p="$(command -v "$c" 2>/dev/null)" || continue
+    fi
+    if "$p" -c "import sys; sys.exit(0 if sys.version_info[:2] == (3, 11) else 1)" 2>/dev/null; then
+      echo "$p"
+      return 0
+    fi
+  done
+  return 1
+}
+
+fetch_python() {
+  local arch sha tgz url
+  case "$(uname -m)" in
+    arm64) arch=aarch64 sha="$UV_SHA_ARM64" ;;
+    x86_64) arch=x86_64 sha="$UV_SHA_X86_64" ;;
+    *) return 1 ;;
+  esac
+  if [ ! -x "$TOOLS/uv/uv" ]; then
+    url="https://github.com/astral-sh/uv/releases/download/$UV_VERSION/uv-$arch-apple-darwin.tar.gz"
+    echo "  uv $UV_VERSION from $url"
+    mkdir -p "$TOOLS"
+    tgz="$TOOLS/uv.tar.gz.part"
+    curl -fsSL --retry 3 -o "$tgz" "$url" || { echo "  The download of uv failed." >&2; return 1; }
+    if [ "$(shasum -a 256 "$tgz" | cut -d ' ' -f 1)" != "$sha" ]; then
+      rm -f "$tgz"
+      echo "  The downloaded uv is not the expected file (checksum)." >&2
+      return 1
+    fi
+    rm -rf "$TOOLS/uv" && mkdir -p "$TOOLS/uv" && tar -xzf "$tgz" -C "$TOOLS/uv" --strip-components 1 && rm -f "$tgz"
+  fi
+  echo "  Python $FETCH (a standalone build, fetched by uv) into .tools/python"
+  uv_ python install "$FETCH" --no-bin
+}
+
+setup() {
+  local base
+  if ! base="$(find_python)"; then
+    echo "No Python $FETCH found (Smart Tracker needs exactly $FETCH): fetching one into this folder (.tools/) ..."
+    if ! fetch_python || ! base="$(find_python)"; then
+      echo "Smart Tracker could not fetch Python $FETCH (see above). Install Python $FETCH" \
+        "(https://www.python.org/downloads/macos/), then run ./smart-tracker again." >&2
+      exit 1
+    fi
+  fi
+  "$base" "$DIR/install/install.py"
+}
+
+if [ "${1:-}" = "setup" ]; then
+  setup
+  exit 0
+fi
+if ! { [ -x "$PY" ] && "$PY" "$DIR/install/install.py" --check; }; then
+  setup
+  echo "Starting Smart Tracker ..."
+fi
+exec "$PY" -m smart_tracker "$@"

@@ -1,0 +1,18 @@
+{
+  "invertY": false,
+  "showGrid": false,
+  "coastFullS": 2.0,
+  "coastMaxS": 3.0,
+  "refindGiveUpS": 10.0,
+  "safeZoneMarginDeg": 7.5,
+  "followVersion": "classic",
+  "stickMaxPanDps": 20,
+  "stickMaxTiltDps": 10,
+  "lockCatchScale": 0.5,
+  "lockMinConf": 0.1,
+  "followSmooth": 0.5,
+  "followDeadZonePan": 0,
+  "followDeadZoneTilt": 0.05,
+  "followSpeedDeadZonePan": 0.012578616352201259,
+  "followSpeedDeadZoneTilt": 0.08
+}

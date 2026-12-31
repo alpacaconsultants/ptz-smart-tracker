@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=77.0.3"]  # the first with the licence field in this form
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ptz-smart-tracker"
+version = "1.0.0"
+description = "Smart Tracker: a camera on an edelkrone pan/tilt head follows what you point it at"
+requires-python = "==3.11.*"  # the tested one; ./smart-tracker fetches it if it is missing
+license = "AGPL-3.0-only"
+license-files = ["LICENSE", "THIRD-PARTY-NOTICES.md"]
+dependencies = [
+  "ultralytics>=8.4",   # YOLO-World (pulls torch)
+  # YOLO-World's text encoder; ultralytics would pip-install it from this URL on the first set_classes anyway
+  "clip @ git+https://github.com/ultralytics/CLIP.git@7ffa84b3bfa40c42ecc1c77147a855e69cb2dd40",
+  "torch",              # smart_tracker/detector.py, lockon.py: the models' device (MPS or CPU); also pulled by ultralytics
+  "lap>=0.5.12",         # smart_tracker/lockon.py: the candidates' tracker (ultralytics' ByteTrack needs it; else ultralytics pip-installs it at start)
+  "opencv-python",
+  "av>=14",             # smart_tracker/browsercam.py: the H.264 decoder of the phone's picture
+  "fastapi",
+  "uvicorn",
+  "pydantic",           # smart_tracker/server.py: the API's request bodies; also pulled by fastapi
+  "numpy",
+  "scipy",              # smart_tracker/picmath.py: the calibration's fits (least squares, the delay filter)
+  "aiortc>=1.9",        # smart_tracker/browsercam.py: the phone's picture (WebRTC)
+  "httpx",              # smart_tracker/browsercam.py: the phone link's relay; the commands
+  "segno",              # smart_tracker/server.py: the QR code on the page
+  "jsonschema",         # smart_tracker/commands.py: a command's arguments checked against its schema
+  "openai",             # smart_tracker/ai.py: typed and spoken commands (OPENAI_API_KEY)
+  "python-dotenv",      # smart_tracker/ai.py: the key from a .env file
+  "edelkrone==0.1.4",   # smart_tracker/head_plugins/edelkrone.py: the edelkrone head (HeadONE V2 pan + tilt), official SDK
+]
+
+[project.scripts]
+smart-tracker = "smart_tracker.smart_tracker:main"
+
+[tool.setuptools.packages.find]
+include = ["smart_tracker*"]  # the one package; examples/, models/ and install/ are not packages

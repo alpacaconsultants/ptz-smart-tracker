@@ -1,0 +1,48 @@
+diff --git a/dam4sam_tracker.py b/dam4sam_tracker.py
+index 24ff981..311f216 100644
+--- a/dam4sam_tracker.py
++++ b/dam4sam_tracker.py
+@@ -47,7 +47,7 @@ class DAM4SAMTracker():
+         self.img_mean = torch.tensor([0.485, 0.456, 0.406], dtype=torch.float32)[:, None, None]
+         self.img_std = torch.tensor([0.229, 0.224, 0.225], dtype=torch.float32)[:, None, None]
+         
+-        self.predictor = build_sam2_video_predictor(self.model_cfg, self.checkpoint, device="cuda:0")
++        self.predictor = build_sam2_video_predictor(self.model_cfg, self.checkpoint, device="mps", hydra_overrides_extra=[f"++model.image_size={os.environ.get('DAM_IMG','1024')}"])
+         self.tracking_times = []
+ 
+     def _prepare_image(self, img_pil):
+@@ -63,7 +63,7 @@ class DAM4SAMTracker():
+         self,
+     ):
+         """Initialize an inference state."""
+-        compute_device = torch.device("cuda")
++        compute_device = torch.device("mps")
+         inference_state = {}
+         inference_state["images"] = None # later add, step by step
+         inference_state["num_frames"] = 0 # later add, step by step
+@@ -186,7 +186,7 @@ class DAM4SAMTracker():
+         Returns:
+         - out_dict (dict): Dictionary containing the predicted mask for the current frame.
+         """
+-        torch.cuda.empty_cache()
++        torch.mps.empty_cache()
+         # Prepare the image for input to the model
+         prepared_img = self._prepare_image(image).unsqueeze(0)
+         if not init:
+diff --git a/sam2/modeling/sam2_base.py b/sam2/modeling/sam2_base.py
+index 33d922a..b20d939 100644
+--- a/sam2/modeling/sam2_base.py
++++ b/sam2/modeling/sam2_base.py
+@@ -620,10 +620,10 @@ class SAM2Base(torch.nn.Module):
+                     continue  # skip padding frames
+                 # "maskmem_features" might have been offloaded to CPU in demo use cases,
+                 # so we load it back to GPU (it's a no-op if it's already on GPU).
+-                feats = prev["maskmem_features"].cuda(non_blocking=True)
++                feats = prev["maskmem_features"].to(device, non_blocking=True)
+                 to_cat_memory.append(feats.flatten(2).permute(2, 0, 1))
+                 # Spatial positional encoding (it might have been offloaded to CPU in eval)
+-                maskmem_enc = prev["maskmem_pos_enc"][-1].cuda()
++                maskmem_enc = prev["maskmem_pos_enc"][-1].to(device)
+                 maskmem_enc = maskmem_enc.flatten(2).permute(2, 0, 1)
+                 # Temporal positional encoding
+                 maskmem_enc = (

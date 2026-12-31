@@ -1,0 +1,33 @@
+.venv/
+*.pt
+# made by ./smart-tracker setup (install/install.py): DAM4SAM's checkout, interrupted downloads, pip's editable-install metadata
+third_party/
+# built at the first start (smart_tracker/coreml_build.py): the Core ML model files
+models/coreml/
+*.part
+*.egg-info/
+/build/
+__pycache__/
+logs/
+.venv
+smart-tracker.json
+smart-tracker.json.tmp
+smart_tracker/zoom_plugins/*
+!smart_tracker/zoom_plugins/README.md
+smart_tracker/head_plugins/*
+!smart_tracker/head_plugins/README.md
+!smart_tracker/head_plugins/edelkrone.py
+smart-tracker.json.bak-*
+
+# experiment output (data, plots, one-off scripts), not Smart Tracker code
+analysis/2026-11-25-*/
+# saved state of a mock run, like smart-tracker.json
+mock/*.mock.json
+# local settings and keys (.env: OPENAI_API_KEY, EDELKRONE_TRANSPORT): never committed (an .env.example may be)
+.env
+.env.*
+!.env.example
+# macOS
+.DS_Store
+# made by ./smart-tracker when no suitable Python was found: uv, its standalone Python and its cache
+.tools/

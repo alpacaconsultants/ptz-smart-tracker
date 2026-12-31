@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Smart Tracker</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="lm"></div>
+<div id="app">
+  <aside id="panel"></aside>
+  <main id="stage">
+    <div id="vf">
+      <div id="pic">
+        <canvas id="scene" width="0" height="0" hidden></canvas>
+        <img id="lockHint" alt="" draggable="false" hidden>
+        <div id="picOverlay"></div>
+        <div id="poseTag" hidden></div>
+        <div id="picNote" hidden>Picture stalled, reconnecting…</div>
+        <div id="arrows" hidden></div>
+        <div id="flash" hidden></div>
+        <div id="say" hidden></div>
+        <div id="wt" role="status" aria-live="polite" hidden></div>
+        <button id="camTag" type="button" data-act="expand" title="Change the camera"></button>
+      </div>
+    </div>
+    <div id="cmdrow">
+      <form id="cmd" autocomplete="off"><input type="text" id="cmdIn" aria-label="Command" disabled><button type="submit" id="cmdGo" disabled>Go</button></form>
+      <button id="talk" type="button" disabled></button>
+      <button id="stop" data-act="stop"></button>
+    </div>
+  </main>
+</div>
+<pre id="debug" hidden></pre>
+<script src="app.js"></script>
+</body>
+</html>

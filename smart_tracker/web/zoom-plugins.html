@@ -1,0 +1,30 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Zoom plugins</title>
+<style>
+@font-face{font-family:'Inter';font-weight:100 900;font-display:block;src:url(fonts/Inter-var.woff2) format('woff2')}
+:root{color-scheme:dark}
+body{margin:0;background:#0d1117;color:#c2cad3;font:16px/1.65 'Inter',-apple-system,'Segoe UI',Roboto,sans-serif;-webkit-font-smoothing:antialiased}
+::selection{background:#f26b21;color:#0d1117}
+main{padding:40px 32px 56px;max-width:720px}
+h1{margin:36px 0 10px;font-size:22px;font-weight:700;line-height:1.3;color:#fff}
+h1:first-of-type{margin-top:8px}
+p{margin:0 0 14px}
+ol{margin:0 0 14px;padding-left:22px}
+li{margin:0 0 6px}
+code{font:14px ui-monospace,'SF Mono',Menlo,Consolas,monospace;color:#e6eaef;background:#161b22;border:1px solid #232a33;padding:1px 6px;border-radius:2px}
+</style></head><body>
+<main>
+<h1>Zoom plugins</h1>
+<p>Smart Tracker follows with the head. It can also zoom your camera, but every camera is zoomed in a different way, so it needs a zoom plugin: one small Python file that knows how to zoom one camera model.</p>
+<p>A phone needs no plugin. Its zoom works straight away when its browser can zoom.</p>
+<p>With no plugin for your camera, choose "None" under Zoom control. Set the zoom on the camera yourself before calibrating and leave it there while tracking.</p>
+<h1>Adding one</h1>
+<p>A plugin answers three things: zoom in or out at a speed, stop, and say where the zoom is now (<code>rate(v)</code>, <code>stop()</code>, <code>status()</code>, and optionally <code>open()</code> and <code>close()</code>). The rules are written in the template.</p>
+<ol>
+<li>Copy <code>examples/zoom_plugins/template.py</code> into <code>smart_tracker/zoom_plugins/</code> and rename it, for example <code>my_camera.py</code>.</li>
+<li>Fill in its methods for your camera: <code>open()</code> connects; <code>rate()</code>, <code>stop()</code> and <code>status()</code> do the rest.</li>
+<li>Check it, no head needed: <code>.venv/bin/python -m smart_tracker.zoom my_camera</code>. It reads the zoom, zooms in briefly, stops, reads again and says whether direction, readout and stop were as expected.</li>
+<li>It then appears in the Zoom control list when you add a camera.</li>
+</ol>
+<p>There are finished examples to copy from in <code>examples/zoom_plugins/</code>: <code>panasonic_fz_esp32_bridge.py</code> (a camera that takes a zoom speed, behind a small bridge) and <code>phone.py</code> (a device that only takes zoom levels).</p>
+</main>
+</body></html>

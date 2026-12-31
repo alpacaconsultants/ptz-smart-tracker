@@ -1,0 +1,409 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#111111">
+<title>Head camera</title>
+<style>
+:root{color-scheme:dark;--bg:#111;--fg:#eee;--dim:#9a9a9a;--ok:#2fae5a;--warn:#e88a00;--bad:#d22;--btn:#2d6cdf}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:16px/1.35 system-ui,-apple-system,sans-serif}
+#wrap{position:fixed;inset:0;display:flex;flex-direction:column}
+#view{flex:1;min-height:0;position:relative;background:#000}
+video{width:100%;height:100%;object-fit:contain;display:block}
+#banner{padding:12px 16px;font-weight:700;font-size:19px;background:#333}
+#banner.ok{background:var(--ok);color:#000}#banner.warn{background:var(--warn);color:#000}#banner.bad{background:var(--bad);color:#fff}
+#detail{padding:4px 0 0;font-weight:400;font-size:15px}
+#help{display:none;padding:8px 0 0;font-weight:400;font-size:14px;align-items:center;gap:8px 12px;flex-wrap:wrap}
+#help.on{display:flex}
+#openChrome{display:none;flex:none;min-height:44px;padding:11px 18px;border-radius:8px;background:var(--fg);color:var(--bad);font:700 16px system-ui;text-decoration:none}
+#openChrome.on{display:inline-block}
+#hint{flex:1 1 240px;opacity:.85}
+@media (orientation:landscape) and (max-height:500px){#banner{padding:8px 16px;font-size:17px}#detail{font-size:14px}#help{flex-wrap:nowrap;padding-top:6px}#hint{font-size:13px}}
+#bar{display:flex;gap:8px;padding:8px 16px calc(8px + env(safe-area-inset-bottom));align-items:center;background:#181818}
+#stats{flex:1;color:var(--dim);font:12px ui-monospace,monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+button{font:600 16px system-ui;padding:10px 14px;border:0;border-radius:8px;background:var(--btn);color:#fff}
+button.sec{background:#333}
+#start{position:absolute;inset:0;margin:auto;width:min(80%,320px);height:72px;font-size:22px;display:none}
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="banner">Starting...<div id="detail"></div><div id="help"><a id="openChrome">Open in Chrome</a><div id="hint"></div></div></div>
+  <div id="view"><video id="v" autoplay playsinline muted></video><button id="start">Allow camera</button></div>
+  <div id="bar"><div id="stats"></div><button id="fs" class="sec">Full screen</button></div>
+</div>
+<script>
+'use strict';
+const $ = (id) => document.getElementById(id);
+const q = new URLSearchParams(location.search);
+const room = (q.get('room') || '').toLowerCase();
+// ?relay=offline is a TEST switch: point the handshake at an unreachable host
+// to see the no-internet message without touching the phone's network.
+const API = q.get('relay') === 'offline' ? 'https://headcam-relay.invalid/api' : '/api';
+const MSG = {
+  internet: ['This page needs internet for a few seconds', 'It uses the internet only to find your laptop. The video itself stays on your Wi-Fi. Retrying...'],
+  laptop: ['Is the laptop app running?', 'No answer from the laptop. Start the app with --camera web, then scan the QR code again. Retrying...'],
+  denied: ['Camera access is blocked', 'Tap the icon left of the address bar, then Permissions (Android) or Website Settings (iPhone), set Camera to Allow, and reload this page.'],
+  noroom: ['Scan the QR code on the laptop screen', 'This page needs the link from the laptop app (it carries the room code).'],
+  insecure: ["This browser can't use the camera here", 'Open the link in Chrome or Safari (not inside another app).'],
+};
+let stream = null, pc = null, dc = null, sid = '', attempt = 0, wake = null, state = 'idle', retryTimer = 0, connectedOnce = false;
+// laptop liveness: it pings over the data channel once a second. A restarted
+// laptop app kills the peer connection without telling us; ICE alone took
+// ~10 s to notice (consent timeout + the 3 s 'disconnected' grace), so watch
+// the pings and re-offer as soon as they stop or the channel closes.
+const PING_LOST_MS = 3000;
+let lastPing = 0;
+
+function banner(cls, title, detail) {
+  const b = $('banner'); b.className = cls; b.firstChild.nodeValue = title; $('detail').textContent = detail || '';
+  $('help').className = ''; $('openChrome').className = ''; $('hint').textContent = '';
+}
+const say = (cls, key) => banner(cls, MSG[key][0], MSG[key][1]);
+
+// browser check (Android 17 "local network" permission, "Nearby devices" in the settings): each
+// browser APP needs it to reach the laptop over Wi-Fi, and a page cannot ask for it. Samsung
+// Internet without it reaches the relay but its direct link is silently blocked, so after a failed
+// link a non-Chrome Android browser gets a button that reopens this page in Chrome.
+const NOT_CHROME_UA = /SamsungBrowser|Firefox|EdgA|Edg\/|OPR\/|Opera|OPT\/|DuckDuckGo|YaBrowser|UCBrowser|MiuiBrowser|HuaweiBrowser|Brave|Vivaldi|; wv\)|Version\/\d/;
+function browserKind(ua, brands) {
+  if (/iPhone|iPad|iPod/.test(ua)) return 'ios';
+  if (!/Android/.test(ua)) return 'other';
+  const names = (brands || []).map((b) => b.brand);
+  // brands (where the browser has them) must name Google Chrome, and the UA must look like Chrome
+  const notChrome = (names.length > 0 && !names.includes('Google Chrome')) || !/Chrome\/\d/.test(ua) || NOT_CHROME_UA.test(ua);
+  return notChrome ? 'android-other' : 'android-chrome';
+}
+// intent URL that opens this address in Chrome; the fallback (Chrome not installed) is this page
+// again with nochrome=1, where the button is left out
+function chromeIntentUrl(href) {
+  const u = new URL(href);
+  u.hash = '';
+  const back = new URL(u.href);
+  back.searchParams.set('nochrome', '1');
+  return `intent://${u.host}${u.pathname}${u.search}#Intent;scheme=${u.protocol.slice(0, -1)};package=com.android.chrome;S.browser_fallback_url=${encodeURIComponent(back.href)};end`;
+}
+const BROWSER = browserKind(navigator.userAgent, navigator.userAgentData && navigator.userAgentData.brands);
+let iceFailed = false; // a link attempt failed: the message stays until the link connects
+function sayIce() {
+  iceFailed = true;
+  const other = BROWSER === 'android-other';
+  banner('bad', "Can't reach your laptop over Wi-Fi", other ? 'This browser may not be allowed to reach devices on your Wi-Fi.' : 'Check the phone is on the same Wi-Fi as the laptop.');
+  if (other) {
+    if (q.get('nochrome') !== '1') { $('openChrome').href = chromeIntentUrl(location.href); $('openChrome').className = 'on'; }
+    $('hint').textContent = 'Or allow "Nearby devices" for this browser in your phone\'s settings, and check the phone is on the same Wi-Fi as the laptop.';
+  } else if (BROWSER === 'android-chrome') {
+    $('hint').textContent = 'If it is, allow "Nearby devices" for Chrome in your phone\'s settings.';
+  }
+  if ($('hint').textContent) $('help').className = 'on';
+}
+const hex = (n) => [...crypto.getRandomValues(new Uint8Array(n))].map((b) => b.toString(16).padStart(2, '0')).join('');
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function api(method, path, body) {
+  const r = await fetch(API + path, {
+    method, cache: 'no-store',
+    headers: body ? { 'content-type': 'application/json' } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (!r.ok) throw Object.assign(new Error('relay ' + r.status), { http: r.status });
+  return r.json();
+}
+
+// The MAIN rear camera, not whatever 'environment' gives: on the Fold 5
+// Samsung Internet picked "camera 2" (wider lens), and the head loop assumes
+// the main camera's field of view. Android labels: "camera2 0, facing back";
+// iPhone: "Back Camera" (vs "Back Ultra Wide Camera").
+function mainBackCamera(devs) {
+  const back = devs.filter((d) => d.kind === 'videoinput' && /back|rear|environment/i.test(d.label));
+  if (!back.length) return null;
+  const ios = back.find((d) => /^back camera$/i.test(d.label.trim()));
+  if (ios) return ios;
+  const num = (d) => { const m = /camera2?\s*(\d+)/i.exec(d.label); return m ? +m[1] : 99; };
+  return back.slice().sort((a, b) => num(a) - num(b))[0];
+}
+
+let camLabel = '';
+async function getCamera() {
+  const size = { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } };
+  let s;
+  try {
+    s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, ...size }, audio: false });
+  } catch (e) {
+    if (e.name !== 'OverconstrainedError' && e.name !== 'NotReadableError') throw e;
+    s = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+  }
+  try { // labels are only visible after permission
+    const want = mainBackCamera(await navigator.mediaDevices.enumerateDevices());
+    const cur = s.getVideoTracks()[0].getSettings().deviceId;
+    if (want && want.deviceId && want.deviceId !== cur) {
+      s.getTracks().forEach((t) => t.stop());
+      s = await navigator.mediaDevices.getUserMedia({ video: { deviceId: { exact: want.deviceId }, ...size }, audio: false });
+    }
+  } catch (_) { /* keep the first camera */ }
+  camLabel = s.getVideoTracks()[0].label;
+  return s;
+}
+
+async function startCamera() {
+  $('start').style.display = 'none';
+  banner('', 'Tap "Allow" to use the camera', 'The video goes straight to your laptop over Wi-Fi.');
+  try {
+    stream = await getCamera();
+  } catch (e) {
+    if (e.name === 'NotAllowedError' || e.name === 'SecurityError') say('bad', 'denied');
+    else banner('bad', 'The camera could not start', e.name + ': ' + e.message + '. Close other apps using the camera and reload.');
+    $('start').style.display = 'block';
+    return false;
+  }
+  const t = stream.getVideoTracks()[0];
+  t.contentHint = 'motion'; // keep the frame rate under pressure, not the sharpness
+  t.onended = () => { if (!document.hidden) restartCamera(); };
+  $('v').srcObject = stream;
+  keepAwake();
+  return true;
+}
+
+async function restartCamera() {
+  if (stream) stream.getTracks().forEach((t) => t.stop());
+  if (await startCamera()) reconnect('camera restarted');
+}
+
+async function keepAwake() {
+  try { if ('wakeLock' in navigator && !wake) { wake = await navigator.wakeLock.request('screen'); wake.onrelease = () => { wake = null; }; } } catch (_) { /* best effort */ }
+}
+
+function iceDone(p, ms) {
+  if (p.iceGatheringState === 'complete') return Promise.resolve();
+  return new Promise((res) => {
+    const t = setTimeout(res, ms);
+    p.addEventListener('icegatheringstatechange', () => { if (p.iceGatheringState === 'complete') { clearTimeout(t); res(); } });
+  });
+}
+
+function preferH264(tx) {
+  // hardware H.264 on most phones = less heat; the laptop decodes it with PyAV
+  try {
+    const caps = RTCRtpSender.getCapabilities('video').codecs;
+    const h = caps.filter((c) => /h264/i.test(c.mimeType));
+    if (h.length && tx.setCodecPreferences) tx.setCodecPreferences([...h, ...caps.filter((c) => !/h264/i.test(c.mimeType))]);
+  } catch (_) { /* keep the browser default */ }
+}
+
+// pass-through transform: once a second send {rtp timestamp, Date.now()} of an
+// encoded frame so the laptop can map RTP time to this phone's clock
+let lastStamp = 0, stampState = 'off';
+function stampFrames(sender) {
+  try {
+    const { readable, writable } = sender.createEncodedStreams();
+    stampState = 'on';
+    readable.pipeThrough(new TransformStream({
+      transform(frame, ctl) {
+        const now = Date.now();
+        if (now - lastStamp > 1000 && dc && dc.readyState === 'open') {
+          lastStamp = now;
+          let rtp = frame.timestamp;
+          try { const md = frame.getMetadata(); if (md && typeof md.rtpTimestamp === 'number') rtp = md.rtpTimestamp; } catch (_) {}
+          dc.send(JSON.stringify({ t: 'map', rtp, pt: now }));
+          stampState = 'sent';
+        }
+        ctl.enqueue(frame);
+      },
+    })).pipeTo(writable).catch(() => {});
+  } catch (e) { stampState = 'error: ' + e.message; /* no stamps: the laptop shows age as unknown */ }
+}
+
+function closePc() {
+  if (dc) { dc.onclose = null; try { dc.close(); } catch (_) {} dc = null; }
+  if (pc) { pc.onconnectionstatechange = null; try { pc.close(); } catch (_) {} pc = null; }
+}
+
+function reconnect(why, delay = 0) {
+  clearTimeout(retryTimer);
+  retryTimer = setTimeout(() => connect(why), delay);
+}
+
+async function connect(why) {
+  closePc();
+  if (!stream) return;
+  const my = ++attempt;
+  sid = hex(16);
+  state = 'connecting';
+  if (!connectedOnce && !iceFailed) banner('', 'Connecting to the laptop...', why || '');
+  // LAN only: host candidates, no STUN/TURN. encodedInsertableStreams lets us
+  // see each encoded frame's RTP timestamp next to Date.now() (frame age stats).
+  const canStamp = typeof RTCRtpSender !== 'undefined' && 'createEncodedStreams' in RTCRtpSender.prototype;
+  pc = new RTCPeerConnection(canStamp ? { iceServers: [], encodedInsertableStreams: true } : { iceServers: [] });
+  const p = pc;
+  const tx = p.addTransceiver(stream.getVideoTracks()[0], { direction: 'sendonly', streams: [stream] });
+  preferH264(tx);
+  if (canStamp) stampFrames(tx.sender);
+  lastPing = 0; // armed by the first ping of this attempt
+  dc = p.createDataChannel('clock', { ordered: false, maxRetransmits: 0 });
+  dc.onmessage = onDc;
+  dc.onclose = () => laptopGone(my, 'data channel closed');
+  p.onconnectionstatechange = () => onPcState(p, my);
+  await p.setLocalDescription(await p.createOffer());
+  await iceDone(p, 3000); // non-trickle: the whole offer in one message
+  if (my !== attempt) return;
+  try {
+    const r = await api('POST', `/rooms/${room}/offer`, { sid, sdp: p.localDescription.sdp });
+    if (r.laptop_age_s === null || r.laptop_age_s > 5) banner('warn', 'Waiting for the laptop app...', 'Is it running with --camera web? Same QR code as on its screen?');
+  } catch (e) {
+    if (my !== attempt) return;
+    if (e.http) banner('bad', 'The relay refused the request', String(e.message)); else say('bad', 'internet');
+    return reconnect('retry', 3000);
+  }
+  const t0 = Date.now();
+  while (my === attempt && Date.now() - t0 < 15000) {
+    await sleep(500);
+    let r;
+    try { r = await api('GET', `/rooms/${room}/answer?sid=${sid}`); } catch (e) { say('bad', 'internet'); continue; }
+    if (my !== attempt) return;
+    if (r.answer) {
+      if (iceFailed) sayIce(); else banner('', 'Laptop found, connecting over Wi-Fi...', '');
+      await p.setRemoteDescription({ type: 'answer', sdp: r.answer });
+      try {
+        const prm = tx.sender.getParameters();
+        prm.encodings = prm.encodings && prm.encodings.length ? prm.encodings : [{}];
+        prm.encodings[0].maxBitrate = 4000000; // same as the adb/scrcpy path
+        prm.encodings[0].maxFramerate = 30;
+        prm.degradationPreference = 'maintain-framerate';
+        await tx.sender.setParameters(prm);
+      } catch (_) { /* best effort */ }
+      setTimeout(() => { if (my === attempt && p.connectionState !== 'connected') { sayIce(); reconnect('retry', 3000); } }, 10000);
+      return;
+    }
+    if (r.laptop_age_s === null || r.laptop_age_s > 5) say('warn', 'laptop');
+  }
+  if (my === attempt) { say('warn', 'laptop'); reconnect('retry', 2000); }
+}
+
+function laptopGone(my, why) {
+  if (my !== attempt || state !== 'connected') return;
+  state = 'lost';
+  banner('bad', 'Connection to the laptop lost', 'Reconnecting... (' + why + ')');
+  reconnect('reconnecting');
+}
+
+setInterval(() => {
+  if (state === 'connected' && !document.hidden && lastPing && Date.now() - lastPing > PING_LOST_MS) laptopGone(attempt, 'no ping');
+}, 500);
+
+function onPcState(p, my) {
+  if (my !== attempt) return;
+  const s = p.connectionState;
+  if (s === 'connected') {
+    state = 'connected'; connectedOnce = true; iceFailed = false;
+    banner('ok', 'Connected to laptop', 'Video goes over your Wi-Fi. Keep this page open and the screen on.');
+  } else if (s === 'disconnected') {
+    state = 'lost';
+    banner('bad', 'Connection to the laptop lost', 'Reconnecting...');
+    setTimeout(() => { if (my === attempt && p.connectionState !== 'connected') reconnect('reconnecting'); }, 3000);
+  } else if (s === 'failed') {
+    state = 'lost';
+    sayIce();
+    reconnect('retry', 2000);
+  }
+}
+
+// zoom (Smart Tracker, SMART-TRACKER-PLAN.md section 4): the laptop sends small absolute zoom
+// steps {t:'zoom', z} about every 100 ms; the page glides to each one (below) and reports the
+// level it has applied so far and the limits ({t:'zoom', supported, min, max, z}) every 200 ms,
+// every 100 ms while gliding and when a glide ends.
+// Glide: on each new level the page sets a speed (in log zoom) that reaches it in ZOOM_GLIDE_S,
+// and moves the zoom at that speed every display frame (one applyConstraints per frame, never
+// two in flight) until it gets there. It never passes the last level asked for, so after a stop
+// the zoom moves at most ZOOM_GLIDE_S more and holds. 150 ms: a bit over the laptop's 100 ms
+// step, so a steady stick never pauses between levels.
+const ZOOM_GLIDE_S = 0.15;
+let zoomLevel = 0, zoomTo = 0, zoomSpeed = 0; // log zoom last asked of the camera, goal; log/s
+let zoomGliding = false, zoomFrameT = 0, zoomSentT = 0;
+function zoomInfo() {
+  const t = stream && stream.getVideoTracks()[0];
+  const caps = t && t.getCapabilities ? t.getCapabilities() : {};
+  if (!caps || !caps.zoom || !(caps.zoom.max > caps.zoom.min)) return { t: 'zoom', supported: false };
+  return { t: 'zoom', supported: true, min: caps.zoom.min, max: caps.zoom.max, z: t.getSettings().zoom };
+}
+function sendZoom() { zoomSentT = performance.now(); if (dc && dc.readyState === 'open') dc.send(JSON.stringify(zoomInfo())); }
+setInterval(() => { if (pc && state === 'connected') sendZoom(); }, 200);
+function applyZoom(z) {
+  const zi = zoomInfo();
+  if (!zi.supported || typeof z !== 'number') return sendZoom();
+  zoomTo = Math.log(Math.min(zi.max, Math.max(zi.min, z)));
+  // carry on from the level last asked (one may be in flight), or start where the camera is
+  if (!zoomGliding) { zoomLevel = typeof zi.z === 'number' ? Math.log(zi.z) : zoomTo; zoomFrameT = performance.now(); }
+  zoomSpeed = Math.abs(zoomTo - zoomLevel) / ZOOM_GLIDE_S;
+  if (!zoomGliding) glideZoom();
+}
+async function glideZoom() {
+  zoomGliding = true;
+  while (zoomLevel !== zoomTo) {
+    await new Promise((r) => requestAnimationFrame(r));
+    const now = performance.now(), t = stream && stream.getVideoTracks()[0];
+    const zi = zoomInfo();
+    if (!t || !zi.supported) break;
+    const step = zoomSpeed * (now - zoomFrameT) / 1000, left = zoomTo - zoomLevel;
+    zoomFrameT = now;
+    zoomLevel = Math.abs(left) <= step ? zoomTo : zoomLevel + Math.sign(left) * step;
+    try { await t.applyConstraints({ advanced: [{ zoom: Math.min(zi.max, Math.max(zi.min, Math.exp(zoomLevel))) }] }); } catch (_) { /* keep the last zoom */ }
+    if (zoomLevel === zoomTo || performance.now() - zoomSentT >= 100) sendZoom();
+  }
+  zoomGliding = false;
+}
+
+// data channel: the laptop pings for clock offset (frame age stats) and gets
+// this phone's encoder stats back.
+function onDc(ev) {
+  let m; try { m = JSON.parse(ev.data); } catch (_) { return; }
+  if (m.t === 'zoom') applyZoom(m.z);
+  if (m.t === 'ping') lastPing = Date.now();
+  if (m.t === 'ping' && dc && dc.readyState === 'open') dc.send(JSON.stringify({ t: 'pong', id: m.id, lt: m.lt, pt: Date.now() }));
+}
+
+setInterval(async () => {
+  if (!pc || state !== 'connected') { $('stats').textContent = ''; return; }
+  try {
+    const rep = await pc.getStats();
+    let o = null, c = null;
+    rep.forEach((s) => { if (s.type === 'outbound-rtp' && s.kind === 'video') o = s; });
+    if (o && o.codecId) c = rep.get(o.codecId);
+    if (!o) return;
+    const st = {
+      t: 'stats', w: o.frameWidth, h: o.frameHeight, fps: o.framesPerSecond, sent: o.framesSent, enc: o.framesEncoded,
+      impl: o.encoderImplementation, ql: o.qualityLimitationReason, kbps: o.targetBitrate ? Math.round(o.targetBitrate / 1000) : null,
+      codec: c ? c.mimeType : null, hidden: document.hidden, stamp: stampState, ua: navigator.userAgent, cam: camLabel,
+    };
+    $('stats').textContent = `${st.w}x${st.h} ${Math.round(st.fps || 0)} fps ${st.codec || ''} ${st.impl || ''} ${st.kbps || '?'} kbps${st.ql && st.ql !== 'none' ? ' limited:' + st.ql : ''}`;
+    if (dc && dc.readyState === 'open') dc.send(JSON.stringify(st));
+  } catch (_) { /* ignore */ }
+}, 2000);
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    // most phones stop the camera for a hidden tab / locked screen
+    if (dc && dc.readyState === 'open') dc.send(JSON.stringify({ t: 'hidden' }));
+    return;
+  }
+  keepAwake();
+  if (lastPing) lastPing = Date.now(); // timers/messages may have been frozen while hidden: fresh grace
+  const t = stream && stream.getVideoTracks()[0];
+  if (!t || t.readyState === 'ended') { banner('warn', 'Camera paused while the screen was off', 'Resuming...'); restartCamera(); }
+  else if (!pc || pc.connectionState !== 'connected') { banner('warn', 'Resuming...', ''); reconnect('resumed'); }
+});
+
+$('start').onclick = async () => { if (await startCamera()) reconnect(''); };
+$('fs').onclick = async () => {
+  try { await document.documentElement.requestFullscreen(); await screen.orientation.lock('landscape'); } catch (_) { /* not supported everywhere */ }
+};
+
+(async () => {
+  if (!/^[0-9a-f]{32}$/.test(room)) return say('', 'noroom');
+  if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.RTCPeerConnection) return say('bad', 'insecure');
+  if (await startCamera()) connect('');
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,16 @@
+The pictures in this folder (the first-time walkthrough on the picture, WALKTHROUGH-PLAN.md) are from
+Kenney's "Input Prompts" pack, version 1.5A, unchanged (the Vector SVG files, their own names):
+
+  https://kenney.nl/assets/input-prompts
+  Created/distributed by Kenney (www.kenney.nl)
+  Licence: Creative Commons Zero, CC0 (public domain)
+  https://creativecommons.org/publicdomain/zero/1.0/
+
+  Xbox Series/Vector: xbox_stick_r, xbox_stick_l_vertical, xbox_rt, xbox_lb, xbox_button_color_b, xbox_button_color_x
+  PlayStation Series/Vector: playstation_stick_r, playstation_stick_l_vertical, playstation_trigger_r2,
+  playstation_trigger_l1, playstation_button_color_circle, playstation_button_color_square (the same for PS4 and PS5)
+  Keyboard & Mouse/Vector: keyboard_arrow_up / down / left / right, keyboard_w, keyboard_s, keyboard_enter,
+  keyboard_escape, keyboard_space, keyboard_x, mouse, mouse_left, mouse_scroll_vertical
+
+Downloaded 2026-11-28 (the PlayStation ones 2026-12-14, the same version 1.5A). Crediting is not required by the licence; this file says where they came from.
+The movement (a stick wobbling, a key pressed) is CSS animation in smart_tracker/web/style.css.

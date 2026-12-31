@@ -1,0 +1,19 @@
+# lockLookFor's candidate tracks (smart_tracker/lockon.py Tracks): Ultralytics' own BoT-SORT, the library's botsort.yaml
+# with two changes. One: fuse_score off. On, the overlap is multiplied by the score before it is compared with the
+# tracker's fixed limits, so no box scoring under 0.3 could ever be confirmed (overlap x score > 0.3 needed) and the
+# second pass for low scores never matched anything (> 0.5 needed): the limit below could not mean what it says. Off,
+# the overlap alone decides. The three score limits are not here: they come from settings.json lockMinConf
+# (Tracks.update: track_high_thresh = new_track_thresh = lockMinConf, track_low_thresh = half of it). Two: match_thresh
+# 0.8 -> 0.9: more lenient matching, which kept small, fast riders on one identity on the 2026-12-05 venue footage
+# (analysis/follow-analysis-20261205-look-for/LOOK-FOR-2.md). Its image-based camera-motion estimate (gmc_method) is on:
+# it cut the rider's identities on fast pans from 20-40 to 6-9 and never caused an identity change there (measured with
+# fuse_score on). track_buffer counts tracker calls (pictures), not seconds: 30 = 1 s at 30 pictures/s.
+tracker_type: botsort
+track_buffer: 30
+match_thresh: 0.9
+fuse_score: False
+gmc_method: sparseOptFlow
+proximity_thresh: 0.5
+appearance_thresh: 0.8
+with_reid: False
+model: auto

@@ -1,0 +1,23 @@
+{
+  "name": "headcam",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "description": "Phone-browser camera for Smart Tracker (ptz-smart-tracker): phone page + WebRTC handshake relay (SST app 'headcam')",
+  "scripts": {
+    "deploy": "sst deploy --stage prod",
+    "test": "tsx relay/core.test.ts && node zoom-glide.test.mjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@aws-sdk/client-dynamodb": "^3.700.0",
+    "@aws-sdk/lib-dynamodb": "^3.700.0",
+    "sst": "3.17.6"
+  },
+  "devDependencies": {
+    "@types/aws-lambda": "^8.10.145",
+    "@types/node": "^22.0.0",
+    "tsx": "^4.23.15",
+    "typescript": "~5.9.3"
+  }
+}

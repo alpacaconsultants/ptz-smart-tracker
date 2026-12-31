@@ -1,0 +1,178 @@
+Smart Tracker: DAM4SAM for Intel Macs (x86_64, PyTorch 2.2.2), applied by install/install.py there INSTEAD of
+install/dam4sam-mps-512.patch: the same changes, plus DAM_DEVICE (set by smart_tracker/dam_worker.py: mps when the
+GPU self-check in smart_tracker/dam_paths.py passes, else cpu) and work-arounds for operations 2.2.2's MPS gets wrong
+or lacks there (no bfloat16, no complex numbers, boolean-mask reads and writes, pooling a permuted view); each is the
+same arithmetic, found and checked GPU against CPU with a per-operation comparison on recorded venue frames.
+On the GPU two parts are also made faster with the same results: the rotary encoding is the complex product written
+in real numbers (it ran on the CPU, each call waiting for the GPU), and Hiera's position table is made once per
+picture size.
+
+diff --git a/dam4sam_tracker.py b/dam4sam_tracker.py
+index 24ff981..6be1bca 100644
+--- a/dam4sam_tracker.py
++++ b/dam4sam_tracker.py
+@@ -47,7 +47,7 @@ class DAM4SAMTracker():
+         self.img_mean = torch.tensor([0.485, 0.456, 0.406], dtype=torch.float32)[:, None, None]
+         self.img_std = torch.tensor([0.229, 0.224, 0.225], dtype=torch.float32)[:, None, None]
+         
+-        self.predictor = build_sam2_video_predictor(self.model_cfg, self.checkpoint, device="cuda:0")
++        self.predictor = build_sam2_video_predictor(self.model_cfg, self.checkpoint, device=os.environ.get("DAM_DEVICE", "mps"), hydra_overrides_extra=[f"++model.image_size={os.environ.get('DAM_IMG','1024')}"])
+         self.tracking_times = []
+ 
+     def _prepare_image(self, img_pil):
+@@ -63,7 +63,7 @@ class DAM4SAMTracker():
+         self,
+     ):
+         """Initialize an inference state."""
+-        compute_device = torch.device("cuda")
++        compute_device = torch.device(os.environ.get("DAM_DEVICE", "mps"))
+         inference_state = {}
+         inference_state["images"] = None # later add, step by step
+         inference_state["num_frames"] = 0 # later add, step by step
+@@ -186,7 +186,8 @@ class DAM4SAMTracker():
+         Returns:
+         - out_dict (dict): Dictionary containing the predicted mask for the current frame.
+         """
+-        torch.cuda.empty_cache()
++        if os.environ.get("DAM_DEVICE", "mps") == "mps":
++            torch.mps.empty_cache()
+         # Prepare the image for input to the model
+         prepared_img = self._prepare_image(image).unsqueeze(0)
+         if not init:
+diff --git a/sam2/modeling/backbones/hieradet.py b/sam2/modeling/backbones/hieradet.py
+index 19ac77b..e89938b 100644
+--- a/sam2/modeling/backbones/hieradet.py
++++ b/sam2/modeling/backbones/hieradet.py
+@@ -26,7 +26,7 @@ def do_pool(x: torch.Tensor, pool: nn.Module, norm: nn.Module = None) -> torch.T
+     if pool is None:
+         return x
+     # (B, H, W, C) -> (B, C, H, W)
+-    x = x.permute(0, 3, 1, 2)
++    x = x.permute(0, 3, 1, 2).contiguous()  # Intel Mac: torch 2.2.2's MPS pooled this view wrongly; a copy pools right
+     x = pool(x)
+     # (B, C, H', W') -> (B, H', W', C)
+     x = x.permute(0, 2, 3, 1)
+@@ -272,6 +272,18 @@ class Hiera(nn.Module):
+ 
+     def _get_pos_embed(self, hw: Tuple[int, int]) -> torch.Tensor:
+         h, w = hw
++        if self.pos_embed.device.type == "mps" and not torch.is_grad_enabled():
++            # Intel Mac (MPS): the same table for every picture of a size; made once (its bicubic resize alone took
++            # ~26 ms a keyframe on that GPU)
++            key = (h, w, self.pos_embed.data_ptr(), self.pos_embed_window.data_ptr(), self.pos_embed._version)
++            hit = getattr(self, "_pos_embed_cache", None)
++            if hit is None or hit[0] != key:
++                hit = (key, self._get_pos_embed_uncached(h, w))
++                self._pos_embed_cache = hit
++            return hit[1]
++        return self._get_pos_embed_uncached(h, w)
++
++    def _get_pos_embed_uncached(self, h: int, w: int) -> torch.Tensor:
+         window_embed = self.pos_embed_window
+         pos_embed = F.interpolate(self.pos_embed, size=(h, w), mode="bicubic")
+         pos_embed = pos_embed + window_embed.tile(
+diff --git a/sam2/modeling/position_encoding.py b/sam2/modeling/position_encoding.py
+index 52ac226..a5defcd 100644
+--- a/sam2/modeling/position_encoding.py
++++ b/sam2/modeling/position_encoding.py
+@@ -191,12 +191,39 @@ def reshape_for_broadcast(freqs_cis: torch.Tensor, x: torch.Tensor):
+     return freqs_cis.view(*shape)
+ 
+ 
++def _apply_rotary_enc_real(xq, xk, freqs_cis, repeat_freqs_k):
++    """apply_rotary_enc's complex product (x0 + i x1)(cos + i sin), written in real numbers so it runs on the GPU:
++    (x0 cos - x1 sin, x0 sin + x1 cos). The table's cos and sin are made once per table (kept on the table tensor,
++    which RoPEAttention keeps from call to call): a .cpu() of it on every call waited for the GPU each time."""
++    cs = getattr(freqs_cis, "_rope_real", None)
++    if cs is None or cs[0].device != xq.device:
++        fc = freqs_cis.cpu()
++        cs = (fc.real.float().to(xq.device), fc.imag.float().to(xq.device))
++        freqs_cis._rope_real = cs
++    cos, sin = cs
++
++    def rot(x, c, s):
++        x2 = x.float().reshape(*x.shape[:-1], -1, 2)
++        a, b = x2[..., 0], x2[..., 1]
++        return torch.stack((a * c - b * s, a * s + b * c), dim=-1).flatten(3)
++
++    xq_out = rot(xq, cos, sin)
++    if xk.shape[-2] == 0:
++        return xq_out.type_as(xq), xk
++    if repeat_freqs_k:
++        r = xk.shape[-2] // xq.shape[-2]
++        cos, sin = cos.repeat(r, 1), sin.repeat(r, 1)
++    return xq_out.type_as(xq), rot(xk, cos, sin).type_as(xk)
++
++
+ def apply_rotary_enc(
+     xq: torch.Tensor,
+     xk: torch.Tensor,
+     freqs_cis: torch.Tensor,
+     repeat_freqs_k: bool = False,
+ ):
++    if xq.device.type == "mps":  # Intel Mac: torch 2.2.2 has no complex numbers on MPS; the same product in reals
++        return _apply_rotary_enc_real(xq, xk, freqs_cis, repeat_freqs_k)
+     xq_ = torch.view_as_complex(xq.float().reshape(*xq.shape[:-1], -1, 2))
+     xk_ = (
+         torch.view_as_complex(xk.float().reshape(*xk.shape[:-1], -1, 2))
+diff --git a/sam2/modeling/sam/prompt_encoder.py b/sam2/modeling/sam/prompt_encoder.py
+index 6b3bbb9..c63c1a7 100644
+--- a/sam2/modeling/sam/prompt_encoder.py
++++ b/sam2/modeling/sam/prompt_encoder.py
+@@ -92,12 +92,11 @@ class PromptEncoder(nn.Module):
+         point_embedding = self.pe_layer.forward_with_coords(
+             points, self.input_image_size
+         )
+-        point_embedding[labels == -1] = 0.0
+-        point_embedding[labels == -1] += self.not_a_point_embed.weight
+-        point_embedding[labels == 0] += self.point_embeddings[0].weight
+-        point_embedding[labels == 1] += self.point_embeddings[1].weight
+-        point_embedding[labels == 2] += self.point_embeddings[2].weight
+-        point_embedding[labels == 3] += self.point_embeddings[3].weight
++        # Intel Mac: torch 2.2.2's MPS reads and writes through a boolean mask wrongly; the same sums with torch.where
++        lab = labels.unsqueeze(-1)
++        point_embedding = torch.where(lab == -1, self.not_a_point_embed.weight.expand_as(point_embedding), point_embedding)
++        for i in range(4):
++            point_embedding = point_embedding + (lab == i).to(point_embedding.dtype) * self.point_embeddings[i].weight
+         return point_embedding
+ 
+     def _embed_boxes(self, boxes: torch.Tensor) -> torch.Tensor:
+diff --git a/sam2/modeling/sam2_base.py b/sam2/modeling/sam2_base.py
+index 33d922a..b20d939 100644
+--- a/sam2/modeling/sam2_base.py
++++ b/sam2/modeling/sam2_base.py
+@@ -620,10 +620,10 @@ class SAM2Base(torch.nn.Module):
+                     continue  # skip padding frames
+                 # "maskmem_features" might have been offloaded to CPU in demo use cases,
+                 # so we load it back to GPU (it's a no-op if it's already on GPU).
+-                feats = prev["maskmem_features"].cuda(non_blocking=True)
++                feats = prev["maskmem_features"].to(device, non_blocking=True)
+                 to_cat_memory.append(feats.flatten(2).permute(2, 0, 1))
+                 # Spatial positional encoding (it might have been offloaded to CPU in eval)
+-                maskmem_enc = prev["maskmem_pos_enc"][-1].cuda()
++                maskmem_enc = prev["maskmem_pos_enc"][-1].to(device)
+                 maskmem_enc = maskmem_enc.flatten(2).permute(2, 0, 1)
+                 # Temporal positional encoding
+                 maskmem_enc = (
+diff --git a/sam2/sam2_video_predictor.py b/sam2/sam2_video_predictor.py
+index 912bded..3ed2e4c 100644
+--- a/sam2/sam2_video_predictor.py
++++ b/sam2/sam2_video_predictor.py
+@@ -1051,7 +1051,7 @@ class SAM2VideoPredictor(SAM2Base):
+         storage_device = inference_state["storage_device"]
+         maskmem_features = current_out["maskmem_features"]
+         if maskmem_features is not None:
+-            maskmem_features = maskmem_features.to(torch.bfloat16)
++            maskmem_features = maskmem_features.to(torch.float32)  # Intel Mac: torch 2.2.2 has no bfloat16 on MPS
+             maskmem_features = maskmem_features.to(storage_device, non_blocking=True)
+         pred_masks_gpu = current_out["pred_masks"]
+         # potentially fill holes in the predicted masks
+@@ -1110,7 +1110,7 @@ class SAM2VideoPredictor(SAM2Base):
+ 
+         # optionally offload the output to CPU memory to save GPU space
+         storage_device = inference_state["storage_device"]
+-        maskmem_features = maskmem_features.to(torch.bfloat16)
++        maskmem_features = maskmem_features.to(torch.float32)  # Intel Mac: torch 2.2.2 has no bfloat16 on MPS
+         maskmem_features = maskmem_features.to(storage_device, non_blocking=True)
+         # "maskmem_pos_enc" is the same across frames, so we only need to store one copy of it
+         maskmem_pos_enc = self._get_maskmem_pos_enc(
