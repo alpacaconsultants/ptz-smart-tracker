@@ -213,6 +213,14 @@ connections to one address.
 - If the safe zone is too small for the moves, set a larger one.
 - Then choose "Start again". What was measured is kept if you continue; average values fill in the rest.
 
+**The camera does not turn as far as I expect.** That is the safe zone. The head slows down and stops a little before
+each edge you set, on purpose: a moving head needs room to stop, so this keeps it from running past the edge.
+
+- To let it turn further, set a larger safe zone (Cameras, Safe zone), or none if the cables have room.
+- How far before the edge it stops is `safeZoneMarginDeg` in `settings.json`: 7.5 degrees. For a smaller gap, lower it, for
+  example `.venv/bin/python -m smart_tracker.setsetting safeZoneMarginDeg 5`, then start Smart Tracker again. The lower
+  it is, the more easily the head can run past the edge.
+
 **Following goes the wrong way, or is too weak or too strong.** Calibrate. Skipping assumes an upright camera and an
 average lens.
 
